@@ -1,0 +1,84 @@
+#!/usr/bin/env python3
+"""warmth - Control macOS Night Shift from the command line.
+
+Usage: warmth [0.0-1.0 | on | off]
+"""
+import subprocess, sys
+
+arg = sys.argv[1] if len(sys.argv) > 1 else "status"
+
+if arg in ("-h", "--help"):
+    print("Usage: warmth [0.0-1.0 | on | off]")
+    print("  warmth        Show current status")
+    print("  warmth 0.7    Set warmth to 70%")
+    print("  warmth on     Turn on at max warmth")
+    print("  warmth off    Turn off Night Shift")
+    sys.exit(0)
+
+SETUP = '''
+import Foundation
+import Cocoa
+import ObjectiveC
+
+if let bundle = Bundle(path: "/System/Library/PrivateFrameworks/CoreBrightness.framework") {
+    bundle.load()
+    if let cls = NSClassFromString("CBBlueLightClient") as? NSObject.Type {
+        let client = cls.init()
+        typealias SetEnabledFunc = @convention(c) (AnyObject, Selector, Bool) -> Void
+        typealias SetStrengthFunc = @convention(c) (AnyObject, Selector, Float, Bool) -> Void
+        typealias GetStrengthFunc = @convention(c) (AnyObject, Selector, UnsafeMutablePointer<Float>) -> Bool
+
+        let enabledSel = NSSelectorFromString("setEnabled:")
+        let setEnabledFn = unsafeBitCast(client.method(for: enabledSel), to: SetEnabledFunc.self)
+        let strengthSel = NSSelectorFromString("setStrength:commit:")
+        let setStrengthFn = unsafeBitCast(client.method(for: strengthSel), to: SetStrengthFunc.self)
+        let getSel = NSSelectorFromString("getStrength:")
+        let getStrengthFn = unsafeBitCast(client.method(for: getSel), to: GetStrengthFunc.self)
+'''
+
+if arg == "status":
+    action = '''
+        var s: Float = 0; _ = getStrengthFn(client, getSel, &s)
+        let on = s > 0
+        print("Night Shift: " + (on ? "on" : "off") + ", strength: " + String(format: "%.0f%%", s * 100))
+'''
+elif arg == "off":
+    action = '''
+        setEnabledFn(client, enabledSel, false)
+        setStrengthFn(client, strengthSel, 0.0, true)
+        print("Night Shift off")
+'''
+elif arg == "on":
+    action = '''
+        setEnabledFn(client, enabledSel, true)
+        setStrengthFn(client, strengthSel, 1.0, true)
+        print("Night Shift on (100%)")
+'''
+else:
+    try:
+        val = float(arg)
+        assert 0.0 <= val <= 1.0
+    except (ValueError, AssertionError):
+        print("Invalid value. Use 0.0-1.0, on, or off.")
+        sys.exit(1)
+    on = "true" if val > 0 else "false"
+    label = "on" if val > 0 else "off"
+    pct = f"{val*100:.0f}"
+    action = f'''
+        setEnabledFn(client, enabledSel, {on})
+        setStrengthFn(client, strengthSel, {val}, true)
+        print("Night Shift {label} ({pct}%)")
+'''
+
+TEARDOWN = '''
+    }
+}
+'''
+
+swift_code = SETUP + action + TEARDOWN
+result = subprocess.run(["swift", "-"], input=swift_code, capture_output=True, text=True)
+if result.stdout.strip():
+    print(result.stdout.strip())
+if result.returncode != 0:
+    print("Error running Night Shift command", file=sys.stderr)
+    sys.exit(1)
